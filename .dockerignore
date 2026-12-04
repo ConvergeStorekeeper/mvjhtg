@@ -1,0 +1,19 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+.git
+.github
+.astro
+.wrangler
+.agents
+.claude
+.vscode
+.idea
+.env*
+.dev.vars
+node_modules
+dist
+standalone
+docs
+tests
+*.log
+Dockerfile
+docker-compose.yml

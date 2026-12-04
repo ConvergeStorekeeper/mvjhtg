@@ -1,0 +1,195 @@
+<script lang="ts">
+  import { onDestroy, tick } from 'svelte';
+  import { t } from '../lib/t';
+  import Icon from './Icon.svelte';
+  import { classifyQrText, openReceiveLink, readQr } from '../lib/qrScan';
+
+  export let dict: Record<string, string>;
+
+  type Status = 'idle' | 'starting' | 'scanning' | 'reading' | 'opening';
+
+  const key = (name: string) => `tools.decryptForm.scan.${name}`;
+
+  let status: Status = 'idle';
+  let error = '';
+  let notice = '';
+  let otherLink = '';
+  let video: HTMLVideoElement | undefined;
+  let fileInput: HTMLInputElement;
+  let openButton: HTMLButtonElement | undefined;
+  let closeButton: HTMLButtonElement | undefined;
+  let stream: MediaStream | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  $: cameraOpen = status === 'starting' || status === 'scanning';
+  $: liveText = status === 'idle' ? '' : [t(dict, key(status === 'scanning' ? 'aim' : status)), notice ? t(dict, key(notice)) : ''].filter(Boolean).join(' ');
+
+  function cameraFailure(name: string | undefined): string {
+    if (name === 'NotAllowedError' || name === 'SecurityError') return 'denied';
+    if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'noCamera';
+    return 'cameraError';
+  }
+
+  function release() {
+    clearTimeout(timer);
+    stream?.getTracks().forEach((track) => track.stop());
+    stream = null;
+    if (video) video.srcObject = null;
+  }
+
+  async function close() {
+    release();
+    if (cameraOpen) {
+      status = 'idle';
+      await tick();
+      openButton?.focus();
+    }
+  }
+
+  function accept(text: string): boolean {
+    const target = classifyQrText(text, location);
+    if (target.kind === 'text') return false;
+    release();
+    if (target.kind === 'receive') {
+      status = 'opening';
+      openReceiveLink(target.href);
+    } else {
+      status = 'idle';
+      otherLink = target.url;
+    }
+    return true;
+  }
+
+  async function openCamera() {
+    error = '';
+    notice = '';
+    otherLink = '';
+    if (!navigator.mediaDevices?.getUserMedia) {
+      error = 'unsupported';
+      return;
+    }
+    status = 'starting';
+    let media: MediaStream;
+    try {
+      media = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    } catch (e) {
+      status = 'idle';
+      error = cameraFailure((e as DOMException | undefined)?.name);
+      return;
+    }
+    if (status !== 'starting' || !video) {
+      media.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    stream = media;
+    video.srcObject = media;
+    status = 'scanning';
+    try {
+      await video.play();
+    } catch {}
+    await tick();
+    closeButton?.focus();
+    timer = setTimeout(scanFrame, 250);
+  }
+
+  async function scanFrame() {
+    if (status !== 'scanning' || !video) return;
+    if (video.readyState >= 2) {
+      try {
+        const text = await readQr(video);
+        if (text && status === 'scanning') {
+          if (accept(text)) return;
+          notice = 'noLink';
+        }
+      } catch {
+        await close();
+        error = 'failed';
+        return;
+      }
+    }
+    if (status === 'scanning') timer = setTimeout(scanFrame, 200);
+  }
+
+  async function scanImage(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    await close();
+    error = '';
+    notice = '';
+    otherLink = '';
+    status = 'reading';
+    let text: string | null = null;
+    try {
+      const bitmap = await createImageBitmap(file);
+      try {
+        text = await readQr(bitmap, 1600);
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      status = 'idle';
+      error = 'failed';
+      return;
+    }
+    status = 'idle';
+    if (!text) error = 'notFound';
+    else if (!accept(text)) error = 'noLink';
+  }
+
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && cameraOpen) {
+      e.preventDefault();
+      void close();
+    }
+  }
+
+  onDestroy(release);
+</script>
+
+<svelte:window on:keydown={onKeydown} on:pagehide={close} />
+
+<div class="stack">
+  {#if cameraOpen}
+    <video
+      bind:this={video}
+      class="mx-auto aspect-square w-full max-w-xs rounded-lg border border-line-soft bg-surface object-cover"
+      playsinline
+      muted
+      aria-label={t(dict, key('preview'))}
+    ></video>
+    <p class="hint text-center">{t(dict, key(status === 'starting' ? 'starting' : 'aim'))}</p>
+    {#if notice}
+      <p class="status status--warn">{t(dict, key(notice))}</p>
+    {/if}
+    <button bind:this={closeButton} type="button" class="btn-secondary btn-block" on:click={close}>{t(dict, key('close'))}</button>
+  {:else}
+    <div class="actions max-sm:flex-col max-sm:items-stretch">
+      <button bind:this={openButton} type="button" class="btn-secondary" on:click={openCamera} disabled={status !== 'idle'}>
+        <Icon name="scan" />
+        {t(dict, key('open'))}
+      </button>
+      <button type="button" class="btn-ghost" aria-busy={status === 'reading'} on:click={() => { if (status === 'idle') fileInput.click(); }} disabled={status === 'opening'}>
+        <Icon name="image" />
+        {t(dict, key('image'))}
+      </button>
+    </div>
+    {#if status === 'opening'}
+      <p class="status status--ok">{t(dict, key('opening'))}</p>
+    {/if}
+  {/if}
+  <p class="sr-only" role="status">{liveText}</p>
+  <input bind:this={fileInput} type="file" accept="image/*" class="sr-only" tabindex="-1" aria-hidden="true" on:change={scanImage} />
+  {#if error}
+    <p class="status status--error" role="alert">{t(dict, key(error))}</p>
+  {/if}
+  {#if otherLink}
+    <div class="status status--warn">
+      <div>
+        <p>{t(dict, key('otherLink'))}</p>
+        <a href={otherLink} rel="noopener noreferrer" class="link break-all font-semibold text-current">{otherLink}</a>
+      </div>
+    </div>
+  {/if}
+</div>

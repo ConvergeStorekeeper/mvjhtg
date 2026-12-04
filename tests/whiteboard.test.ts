@@ -1,0 +1,231 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { validShapeRecord, validAssetRecord, assetBytes, sanitizeScribbles, validBoardChatItem, IMAGE_MAX_EDGE } from '../src/lib/whiteboardRecords';
+import * as Y from 'yjs';
+import { splitDocUpdate, DocPartAssembler, encodeBoardBackup, parseBoardBackup, BOARD_BACKUP_MAX_BYTES } from '../src/lib/whiteboardSync';
+import {
+  SEALED_BOARD_BACKUP_FORMAT,
+  SEALED_BOARD_BACKUP_VERSION,
+  encodeEncryptedBoardBackup,
+  decodeEncryptedBoardBackup,
+} from '../src/lib/whiteboardBackupCrypto';
+import { boardLocalKey, sealLocalBoard, openLocalBoard } from '../src/lib/whiteboardCrypto';
+import { hkdfKey } from '../src/lib/kdf';
+
+const FAST = { memory: 8192, iterations: 1, parallelism: 1 };
+
+const shape = (type: string, props: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+  ({ id: 'shape:abc123', typeName: 'shape', type, x: 10, y: 20, rot: 0, z: 1, props, ...extra });
+
+test('accepts every shape kind the editor creates', () => {
+  const ok = [
+    shape('draw', { pts: [0, 0, 0.5, 4, 4, 0.5], color: 'black', size: 'm', dash: 'draw', done: true }),
+    shape('highlight', { pts: [0, 0, 0.5], color: 'yellow', size: 'l', done: false }),
+    shape('geo', { geo: 'star', w: 160, h: 160, color: 'blue', size: 'm', dash: 'solid', fill: 'semi', font: 'draw', label: 'hi' }),
+    shape('arrow', { dx: 30, dy: -10, bend: 4, color: 'red', size: 's', dash: 'dashed' }),
+    shape('line', { dx: 1, dy: 1, bend: 0, color: 'green', size: 'xl', dash: 'dotted' }),
+    shape('text', { text: 'Ahoj\nsvěte', color: 'violet', size: 'm', font: 'sans', autosize: true, scale: 1 }),
+    shape('note', { text: '', color: 'yellow', size: 'm', font: 'draw', scale: 1.4 }),
+    shape('image', { w: 320, h: 200, assetId: 'asset:abc123' }),
+  ];
+  for (const rec of ok) assert.equal(validShapeRecord(rec, rec.id), true, rec.type);
+});
+
+test('rejects records that could break rendering or leak data', () => {
+  const geo = { geo: 'rectangle', w: 10, h: 10, color: 'black', size: 'm', dash: 'draw', fill: 'none' };
+  const bad: [unknown, string][] = [
+    [shape('geo', geo), 'shape:other'],
+    [shape('geo', { ...geo, color: 'hotpink' }), 'shape:abc123'],
+    [shape('geo', { ...geo, w: 0 }), 'shape:abc123'],
+    [shape('geo', { ...geo, nested: { a: 1 } }), 'shape:abc123'],
+    [shape('geo', { geo: 'rectangle', w: 10, h: 10, color: 'black', size: 'm' }), 'shape:abc123'],
+    [shape('geo', geo, { x: Infinity }), 'shape:abc123'],
+    [shape('image', { w: 10, h: 10 }), 'shape:abc123'],
+    [shape('image', { w: 0, h: 10, assetId: 'asset:x' }), 'shape:abc123'],
+    [shape('image', { w: 10, h: 10, assetId: 'https://evil.example/a.png' }), 'shape:abc123'],
+    [shape('geo', { ...geo, assetId: 'asset:x' }), 'shape:abc123'],
+    [{ id: 'asset:x', typeName: 'asset', src: 'https://evil.example/a.png', w: 1, h: 1 }, 'asset:x'],
+    [shape('draw', { pts: [0, 0], color: 'black', size: 'm' }), 'shape:abc123'],
+    [shape('draw', { pts: [0, 0, NaN], color: 'black', size: 'm' }), 'shape:abc123'],
+    [shape('text', { text: 'x'.repeat(20001), color: 'black', size: 'm' }), 'shape:abc123'],
+    [JSON.parse('{"id":"shape:abc123","typeName":"shape","type":"text","x":0,"y":0,"rot":0,"z":0,"props":{"__proto__":{"a":1},"text":"","color":"black","size":"m"}}'), 'shape:abc123'],
+    [null, 'shape:abc123'],
+  ];
+  for (const [rec, key] of bad) assert.equal(validShapeRecord(rec, key), false, JSON.stringify(rec)?.slice(0, 80));
+});
+
+test('laser trails are trimmed and cleaned for the wire', () => {
+  const long = Array.from({ length: 200 }, (_, i) => ({ x: i + 0.123, y: -i }));
+  const out = sanitizeScribbles([
+    { points: long, opacity: 0.456 },
+    { points: [{ x: 'a', y: 1 }], opacity: 1 },
+    'junk',
+    { points: [{ x: 1, y: 2 }], opacity: 7 },
+  ]);
+  assert.equal(out.length, 2);
+  assert.equal(out[0].points.length, 80);
+  assert.deepEqual(out[0].points.at(-1), { x: 199.1, y: -199 });
+  assert.equal(out[0].opacity, 0.46);
+  assert.equal(out[1].opacity, 1);
+  assert.deepEqual(sanitizeScribbles('nope'), []);
+});
+
+test('large doc updates split into parts and reassemble in any order', () => {
+  const update = new Uint8Array(1000).map((_, i) => i % 251);
+  const parts = splitDocUpdate(update, 300)!;
+  assert.equal(parts.length, 4);
+  const asm = new DocPartAssembler();
+  const order = [2, 0, 3];
+  for (const i of order) assert.deepEqual(asm.accept('peer', parts[i]), { received: order.indexOf(i) + 1, total: 4 });
+  assert.equal(asm.accept('peer', parts[0]), null);
+  const done = asm.accept('peer', parts[1]);
+  assert.deepEqual(done?.update, update);
+  assert.equal(splitDocUpdate(new Uint8Array(10), 300), null);
+  assert.equal(splitDocUpdate(new Uint8Array(300 * 65), 300), null);
+});
+
+test('part assembly is kept per sender, bounded and expires', () => {
+  let now = 0;
+  const asm = new DocPartAssembler(500, () => now);
+  const parts = splitDocUpdate(new Uint8Array(600), 300)!;
+  assert.ok(asm.accept('a', parts[0]));
+  assert.equal(asm.accept('b', parts[1])?.update, undefined);
+  assert.equal(asm.accept('a', parts[1]), null);
+
+  const small = splitDocUpdate(new Uint8Array(400), 300)!;
+  now = 200_000;
+  assert.deepEqual(asm.accept('c', small[1]), { received: 1, total: 2 });
+  asm.drop('c');
+  assert.deepEqual(asm.accept('c', small[0]), { received: 1, total: 2 });
+
+  const bad = parts[0].slice();
+  bad[0] = 9;
+  assert.equal(asm.accept('d', bad), null);
+});
+
+test('board chat items are bounded and well-formed', () => {
+  const ok = {
+    id: 'abc123', text: 'hi **there**', alias: [1, 2, 3], at: 1_760_000_000_000,
+    _pk: `${'k'.repeat(42)}A.${'h'.repeat(42)}A`, _pq: `${'q'.repeat(1749)}A`, _sig: `${'s'.repeat(85)}A`, _pqsig: `${'p'.repeat(3226)}A`,
+  };
+  assert.equal(validBoardChatItem(ok), true);
+  assert.equal(validBoardChatItem({ ...ok, _sig: undefined }), false);
+  assert.equal(validBoardChatItem({ ...ok, _pqsig: undefined }), false);
+  assert.equal(validBoardChatItem({ ...ok, _pq: undefined }), false);
+  assert.equal(validBoardChatItem({ ...ok, _pk: 'short' }), false);
+  assert.equal(validBoardChatItem({ ...ok, _pk: 'k'.repeat(43) }), false);
+  assert.equal(validBoardChatItem({ ...ok, _pq: 'q'.repeat(1749) }), false);
+  assert.equal(validBoardChatItem({ ...ok, _pqsig: 'p'.repeat(3228) }), false);
+  assert.equal(validBoardChatItem({ ...ok, _pk: `${'k'.repeat(42)}B.${'h'.repeat(42)}A` }), false, 'only the canonical spelling of a key');
+  assert.equal(validBoardChatItem({ ...ok, _sig: `${'s'.repeat(85)}B` }), false);
+  assert.equal(validBoardChatItem({ ...ok, _pq: `${'q'.repeat(1749)}B` }), false);
+  assert.equal(validBoardChatItem({ ...ok, _pqsig: `${'p'.repeat(3226)}B` }), false);
+  assert.equal(validBoardChatItem({ ...ok, ttl: 5 }), true);
+  assert.equal(validBoardChatItem({ ...ok, ttl: 0 }), false);
+  assert.equal(validBoardChatItem({ ...ok, text: '   ' }), false);
+  assert.equal(validBoardChatItem({ ...ok, text: 'x'.repeat(2001) }), false);
+  assert.equal(validBoardChatItem({ ...ok, id: 'bad id!' }), false);
+  assert.equal(validBoardChatItem({ ...ok, alias: [1, 2] }), false);
+  assert.equal(validBoardChatItem({ ...ok, at: 'now' }), false);
+  assert.equal(validBoardChatItem(null), false);
+});
+
+test('a board backup round-trips the whole document and merges into another board', () => {
+  const doc = new Y.Doc();
+  doc.getMap('records').set('shape:a', shape('text', { text: 'hi', color: 'black', size: 'm' }) as any);
+  const text = encodeBoardBackup(Y.encodeStateAsUpdate(doc));
+  const parsed = JSON.parse(text);
+  assert.equal(parsed.format, 'encrypt-click-board');
+  assert.equal(parsed.v, 1);
+  const result = parseBoardBackup(text);
+  assert.ok('update' in result);
+  const other = new Y.Doc();
+  other.getMap('records').set('shape:b', shape('text', { text: 'there', color: 'black', size: 'm' }) as any);
+  Y.applyUpdate(other, result.update);
+  assert.deepEqual([...other.getMap('records').keys()].sort(), ['shape:a', 'shape:b']);
+});
+
+test('a sealed local board snapshot round-trips under the room-derived local key', async () => {
+  const messageBase = await hkdfKey(crypto.getRandomValues(new Uint8Array(32)));
+  const localKey = await boardLocalKey(messageBase);
+  const channel = 'a'.repeat(64);
+  const doc = new Y.Doc();
+  doc.getMap('records').set('shape:a', shape('text', { text: 'kept', color: 'black', size: 'm' }) as any);
+  const update = Y.encodeStateAsUpdate(doc);
+  const sealed = await sealLocalBoard(localKey, channel, update);
+  assert.match(sealed, /^[A-Za-z0-9_-]+$/);
+  assert.equal(await openLocalBoard(localKey, 'b'.repeat(64), sealed), null);
+  const opened = await openLocalBoard(localKey, channel, sealed);
+  assert.ok(opened);
+  const other = new Y.Doc();
+  other.getMap('records').set('shape:b', shape('text', { text: 'peer', color: 'black', size: 'm' }) as any);
+  Y.applyUpdate(other, opened!);
+  assert.deepEqual([...other.getMap('records').keys()].sort(), ['shape:a', 'shape:b']);
+  assert.equal((other.getMap('records').get('shape:a') as any).props.text, 'kept');
+});
+
+test('a sealed local board rejects a wrong key or a tampered ciphertext', async () => {
+  const messageBase = await hkdfKey(crypto.getRandomValues(new Uint8Array(32)));
+  const localKey = await boardLocalKey(messageBase);
+  const otherKey = await boardLocalKey(await hkdfKey(crypto.getRandomValues(new Uint8Array(32))));
+  const channel = 'c'.repeat(64);
+  const sealed = await sealLocalBoard(localKey, channel, new Uint8Array([1, 2, 3, 4]));
+  assert.equal(await openLocalBoard(otherKey, channel, sealed), null);
+  const at = sealed.length >> 1;
+  const flipped = sealed.slice(0, at) + (sealed[at] === 'A' ? 'B' : 'A') + sealed.slice(at + 1);
+  assert.equal(await openLocalBoard(localKey, channel, flipped), null);
+});
+
+test('an encrypted board backup round-trips and rejects a wrong password', async () => {
+  const doc = new Y.Doc();
+  doc.getMap('records').set('shape:a', shape('text', { text: 'secret', color: 'black', size: 'm' }) as any);
+  const update = Y.encodeStateAsUpdate(doc);
+  const text = await encodeEncryptedBoardBackup(update, 'board-pass', { params: FAST });
+  const parsed = JSON.parse(text);
+  assert.equal(parsed.format, SEALED_BOARD_BACKUP_FORMAT);
+  assert.equal(parsed.v, SEALED_BOARD_BACKUP_VERSION);
+  assert.equal(typeof parsed.envelope, 'string');
+  assert.match(parsed.envelope, /^[A-Za-z0-9_-]+$/);
+  assert.doesNotMatch(text, /secret/);
+  const opened = await decodeEncryptedBoardBackup(text, 'board-pass');
+  const other = new Y.Doc();
+  Y.applyUpdate(other, opened);
+  assert.equal((other.getMap('records').get('shape:a') as any).props.text, 'secret');
+  await assert.rejects(decodeEncryptedBoardBackup(text, 'wrong-pass'), /Wrong password/);
+  await assert.rejects(decodeEncryptedBoardBackup(JSON.stringify({ format: 'encrypt-click-board', v: 1, update: 'AAAA' }), 'board-pass'), /invalid/);
+});
+
+test('board backups with the wrong format, version or encoding are refused', () => {
+  const update = 'AAAA';
+  assert.deepEqual(parseBoardBackup('nope'), { error: 'invalid' });
+  assert.deepEqual(parseBoardBackup('[]'), { error: 'invalid' });
+  assert.deepEqual(parseBoardBackup(JSON.stringify({ format: 'other', v: 1, update })), { error: 'invalid' });
+  assert.deepEqual(parseBoardBackup(JSON.stringify({ format: 'encrypt-click-board', v: 2, update })), { error: 'invalid' });
+  assert.deepEqual(parseBoardBackup(JSON.stringify({ format: 'encrypt-click-board', v: 1, update: 'AA-_' })), { error: 'invalid' });
+  assert.deepEqual(parseBoardBackup(JSON.stringify({ format: 'encrypt-click-board', v: 1, update: 'AAA' })), { error: 'invalid' });
+  assert.ok('update' in parseBoardBackup(JSON.stringify({ format: 'encrypt-click-board', v: 1, update })));
+  assert.deepEqual(parseBoardBackup('x'.repeat(Math.ceil(BOARD_BACKUP_MAX_BYTES / 3) * 4 + 2048)), { error: 'too-large' });
+});
+
+test('embedded pictures must be small raster images whose bytes match their type', () => {
+  const webp = 'UklGR' + 'A'.repeat(1019);
+  const ok = { mime: 'image/webp', width: 1600, height: 900, data: webp };
+  assert.equal(validAssetRecord(ok, 'asset:abc'), true);
+  assert.equal(validAssetRecord({ ...ok, mime: 'image/jpeg', data: '/9j/' + 'A'.repeat(1020) }, 'asset:abc'), true);
+  assert.equal(validAssetRecord({ ...ok, mime: 'image/png', data: 'iVBORw0KGgo' + 'A'.repeat(1013) }, 'asset:abc'), true);
+  assert.equal(validAssetRecord(ok, 'bad key!'), false);
+  assert.equal(validAssetRecord({ ...ok, mime: 'image/svg+xml' }, 'asset:abc'), false);
+  assert.equal(validAssetRecord({ ...ok, mime: 'image/jpeg' }, 'asset:abc'), false);
+  assert.equal(validAssetRecord({ ...ok, width: IMAGE_MAX_EDGE + 1 }, 'asset:abc'), false);
+  assert.equal(validAssetRecord({ ...ok, height: 0 }, 'asset:abc'), false);
+  assert.equal(validAssetRecord({ ...ok, width: 1.5 }, 'asset:abc'), false);
+  assert.equal(validAssetRecord({ ...ok, data: webp.slice(0, -1) }, 'asset:abc'), false);
+  assert.equal(validAssetRecord({ ...ok, data: webp.slice(0, -4) + '!!!!' }, 'asset:abc'), false);
+  assert.equal(validAssetRecord({ ...ok, data: 'UklGR' + 'A'.repeat(700_003) }, 'asset:abc'), false);
+  assert.equal(validAssetRecord({ ...ok, src: 'data:image/webp;base64,' }, 'asset:abc'), false);
+  assert.equal(validAssetRecord(null, 'asset:abc'), false);
+  assert.equal(assetBytes('AAAA'), 3);
+  assert.equal(assetBytes('AA=='), 1);
+  assert.equal(assetBytes('AAA='), 2);
+});

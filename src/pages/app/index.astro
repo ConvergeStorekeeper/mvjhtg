@@ -1,0 +1,116 @@
+---
+import '../../styles/app.css';
+import '../../styles/app-ios.css';
+import '../../styles/app-material.css';
+import MobileApp from '../../components/app/MobileApp.svelte';
+import { getTranslations, type Locale } from '../../lib/i18n';
+
+const locale = (Astro.currentLocale ?? 'en') as Locale;
+const dict = getTranslations(locale);
+---
+
+<!doctype html>
+<html lang={locale} class="notranslate">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="theme-color" content="#0d0f0a" />
+    <title>Encrypt.click</title>
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=2" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" sizes="any" />
+    <link rel="icon" type="image/png" href="/favicon-96x96.png?v=2" sizes="96x96" />
+    <script is:inline>
+      (function () {
+        try {
+          var ua = navigator.userAgent || '';
+          var touchMac = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1;
+          var mobile = navigator.userAgentData && typeof navigator.userAgentData.mobile === 'boolean'
+            ? navigator.userAgentData.mobile || touchMac
+            : /Android|iPhone|iPad|iPod/.test(ua) || touchMac;
+          var installed = navigator.standalone === true ||
+            matchMedia('(display-mode: standalone)').matches ||
+            matchMedia('(display-mode: fullscreen)').matches ||
+            matchMedia('(display-mode: minimal-ui)').matches;
+          var q = new URLSearchParams(location.search);
+          if (q.get('shots') === '1') installed = true;
+          // Offline, the service worker answers other pages with this shell; redirecting from there would loop.
+          var shellUrl = /^\/app\/?$/.test(location.pathname);
+          if (shellUrl && !(mobile && installed)) {
+            var lang = document.documentElement.lang;
+            var prefix = /^(cs|de|es|fr|sk|pl)$/.test(lang) ? '/' + lang : '';
+            var room = q.get('room');
+            var tab = q.get('tab');
+            var path = room && /^[A-Za-z0-9_-]{1,64}$/.test(room)
+              ? (q.get('kind') === 'whiteboard' ? '/whiteboard/' : '/chat/') + encodeURIComponent(room)
+              : tab === 'chats' ? '/chat'
+              : tab === 'boards' ? '/whiteboard'
+              : tab === 'files' ? '/share'
+              : mobile ? '/'
+              : '/install';
+            try { sessionStorage.setItem('encrypt-app-redirect', mobile ? 'install' : 'desktop'); } catch (e) {}
+            window.__encryptAppRedirect = true;
+            document.documentElement.style.visibility = 'hidden';
+            location.replace(prefix + path + location.hash);
+            return;
+          }
+          var ls = localStorage;
+          var root = document.documentElement;
+          var hint = navigator.userAgentData && navigator.userAgentData.platform;
+          var platform = hint
+            ? /^(ios|macos)$/i.test(hint) ? 'ios' : 'material'
+            : /Android/i.test(navigator.userAgent) ? 'material'
+            : /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) ? 'ios' : 'material';
+          var storedPlatform = ls.getItem('encrypt-app-platform');
+          if (storedPlatform === 'ios' || storedPlatform === 'material') platform = storedPlatform;
+          var scheme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+          var storedAppearance = ls.getItem('encrypt-app-appearance');
+          if (storedAppearance === 'light' || storedAppearance === 'dark') scheme = storedAppearance;
+          var amoled = scheme === 'dark' && ls.getItem('encrypt-app-amoled') === '1';
+          if (amoled) root.dataset.appAmoled = '';
+          root.dataset.appPlatform = platform;
+          root.dataset.appScheme = scheme;
+          var reduceTransparency = ls.getItem('encrypt-app-reduce-transparency');
+          root.dataset.appReduceTransparency = reduceTransparency === '1' || (reduceTransparency !== '0' && matchMedia('(prefers-reduced-transparency: reduce)').matches) ? '1' : '0';
+          root.classList.toggle('dark', scheme === 'dark');
+          var cached;
+          if (platform === 'material') {
+            var raw = ls.getItem('encrypt-app-mdvars');
+            if (raw) {
+              cached = JSON.parse(raw);
+              if (!cached || cached.v !== 2) cached = null;
+            }
+            if (cached) {
+              var apply = function (vars) {
+                for (var k in vars) root.style.setProperty(k, vars[k]);
+              };
+              if (cached.light) apply(cached.light);
+              if (cached.dark) apply(cached.dark);
+              apply(scheme === 'dark' ? cached.dark : cached.light);
+              if (amoled && cached.amoled) apply(cached.amoled);
+            }
+          }
+          var bg;
+          if (platform === 'material') {
+            bg = cached && cached[scheme === 'dark' ? 'dark' : 'light'] && cached[scheme === 'dark' ? 'dark' : 'light']['--app-bg'];
+            bg = amoled ? '#000000' : bg || (scheme === 'dark' ? '#0d0f0a' : '#f9faf1');
+          } else {
+            bg = scheme === 'dark' ? (amoled ? '#000000' : '#1c1c1e') : '#f2f2f7';
+          }
+          var themeMeta = document.querySelector('meta[name="theme-color"]');
+          if (themeMeta) themeMeta.setAttribute('content', bg);
+          var statusMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+          if (statusMeta) statusMeta.setAttribute('content', scheme === 'dark' ? 'black-translucent' : 'default');
+        } catch (e) {}
+      })();
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(function () {});
+      }
+    </script>
+  </head>
+  <body class="antialiased">
+    <MobileApp client:load {locale} {dict} />
+  </body>
+</html>

@@ -1,0 +1,94 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { t } from './t';
+import { identiconBackground } from './identicon';
+
+export type Alias = { a: number; n: number; h: number };
+
+export const ALIAS_WORDS = 20;
+const STORAGE_PREFIX = 'encrypt.click:alias:';
+
+export function newAlias(): Alias {
+  const bytes = crypto.getRandomValues(new Uint8Array(4));
+  return { a: bytes[0] % ALIAS_WORDS, n: bytes[1] % ALIAS_WORDS, h: ((bytes[2] << 8) | bytes[3]) % 360 };
+}
+
+export function parseAlias(value: unknown): Alias | null {
+  if (!Array.isArray(value) || value.length !== 3) return null;
+  const [a, n, h] = value;
+  if (![a, n, h].every((x) => Number.isInteger(x) && x >= 0)) return null;
+  if (a >= ALIAS_WORDS || n >= ALIAS_WORDS || h >= 360) return null;
+  return { a, n, h };
+}
+
+export function aliasWire(alias: Alias): [number, number, number] {
+  return [alias.a, alias.n, alias.h];
+}
+
+export function aliasKey(alias: Alias): string {
+  return `${alias.a}-${alias.n}-${alias.h}`;
+}
+
+export function aliasName(dict: Record<string, string>, alias: Alias): string {
+  const animal = t(dict, `chat.alias.animal.${alias.n}`);
+  const feminine = dict[`chat.alias.animal.${alias.n}.g`] === 'f';
+  const adj = (feminine && dict[`chat.alias.adj.${alias.a}.f`]) || t(dict, `chat.alias.adj.${alias.a}`);
+  return (dict['chat.alias.format'] || '{adj} {animal}').replace('{adj}', adj).replace('{animal}', animal);
+}
+
+export function aliasColor(alias: Alias): string {
+  return `hsl(${alias.h}, 65%, 50%)`;
+}
+
+export function aliasGradient(alias: Alias, name: string): string {
+  return gradientFor(alias, name);
+}
+
+export function gradientFor(alias: Alias | undefined, name: string): string {
+  return identiconBackground(alias ? `${aliasKey(alias)}:${name}` : name);
+}
+
+export function loadAlias(room: string): Alias {
+  const key = `${STORAGE_PREFIX}${room}`;
+  try {
+    const stored = parseAlias(JSON.parse(localStorage.getItem(key) || 'null'));
+    if (stored) return stored;
+  } catch {}
+  const alias = newAlias();
+  try {
+    localStorage.setItem(key, JSON.stringify(aliasWire(alias)));
+  } catch {}
+  return alias;
+}
+
+export function saveAlias(room: string, alias: Alias): void {
+  try {
+    localStorage.setItem(`${STORAGE_PREFIX}${room}`, JSON.stringify(aliasWire(alias)));
+  } catch {}
+}
+
+export const NICKNAME_RE = /^[A-Za-z0-9_-]{1,24}$/;
+const NICKNAME_PREFIX = 'encrypt.click:nick:';
+
+export function parseNickname(value: unknown): string | null {
+  return typeof value === 'string' && NICKNAME_RE.test(value) ? value : null;
+}
+
+/** Trust and presence are tracked per label; the prefix keeps a nickname such as 1-2-3 apart from an alias key. */
+export function nicknameKey(nick: string): string {
+  return `nick:${nick.toLowerCase()}`;
+}
+
+export function loadNickname(room: string): string | null {
+  try {
+    return parseNickname(localStorage.getItem(`${NICKNAME_PREFIX}${room}`));
+  } catch {
+    return null;
+  }
+}
+
+export function saveNickname(room: string, nick: string | null): void {
+  try {
+    if (nick) localStorage.setItem(`${NICKNAME_PREFIX}${room}`, nick);
+    else localStorage.removeItem(`${NICKNAME_PREFIX}${room}`);
+  } catch {}
+}

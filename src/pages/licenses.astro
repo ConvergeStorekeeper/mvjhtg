@@ -1,0 +1,90 @@
+---
+import Layout from '../layouts/Layout.astro';
+import { getTranslations, t, type Locale } from '../lib/i18n';
+import { REPO_URL } from '../lib/repo';
+
+const locale = (Astro.currentLocale ?? 'en') as Locale;
+const dict = getTranslations(locale);
+
+const links: Record<string, { href: string; key: string; external?: boolean }> = {
+  license: {
+    href: 'https://github.com/tabler/tabler-icons/blob/main/LICENSE',
+    key: 'licenses.link.license',
+    external: true,
+  },
+  source: {
+    href: 'https://github.com/tabler/tabler-icons',
+    key: 'licenses.link.source',
+    external: true,
+  },
+  fontsSans: {
+    href: 'https://github.com/joshpuckett/allo',
+    key: 'licenses.link.fontsSans',
+    external: true,
+  },
+  fontsMono: {
+    href: 'https://github.com/eigilnikolajsen/commit-mono',
+    key: 'licenses.link.fontsMono',
+    external: true,
+  },
+  oflSans: {
+    href: '/fonts/OFL-allo.txt',
+    key: 'licenses.link.oflSans',
+  },
+  oflMono: {
+    href: '/fonts/OFL-commit-mono.txt',
+    key: 'licenses.link.oflMono',
+  },
+  fontsApp: {
+    href: 'https://github.com/googlefonts/roboto-flex',
+    key: 'licenses.link.fontsApp',
+    external: true,
+  },
+  oflApp: {
+    href: '/fonts/OFL-roboto-flex.txt',
+    key: 'licenses.link.oflApp',
+  },
+  repo: {
+    href: REPO_URL,
+    key: 'licenses.link.repo',
+    external: true,
+  },
+};
+
+const sections = [
+  { id: 'icons', title: 'licenses.icons.title', body: 'licenses.icons.body' },
+  { id: 'fonts', title: 'licenses.fonts.title', body: 'licenses.fonts.body' },
+  { id: 'dependencies', title: 'licenses.deps.title', body: 'licenses.deps.body' },
+] as const;
+---
+
+<Layout
+  title={t(dict, 'licenses.meta.title')}
+  description={t(dict, 'licenses.meta.description')}
+>
+  <article class="page article">
+    <header class="page-head">
+      <h1 class="page-title">{t(dict, 'licenses.h1')}</h1>
+      <p class="page-lead">{t(dict, 'licenses.lead')}</p>
+    </header>
+
+    {sections.map((section) => (
+      <section id={section.id} class="sec-block">
+        <h2>{t(dict, section.title)}</h2>
+        <p>
+          {t(dict, section.body).split(/(\{[a-zA-Z]+\})/).filter((part) => part.length > 0).map((part) => {
+            const name = part.match(/^\{([a-zA-Z]+)\}$/)?.[1];
+            const link = name ? links[name] : undefined;
+            if (!link) return part;
+            const label = t(dict, link.key);
+            return link.external ? (
+              <a href={link.href} class="link" target="_blank" rel="noopener noreferrer">{label}</a>
+            ) : (
+              <a href={link.href} class="link">{label}</a>
+            );
+          })}
+        </p>
+      </section>
+    ))}
+  </article>
+</Layout>

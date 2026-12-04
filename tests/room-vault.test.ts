@@ -1,0 +1,370 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  VAULT_LABEL, buildEntry, cleanLabel, compareRooms, deriveVaultKey, entryId, openTarget, relativeTime, sealEntry, unwrapSecret,
+  validEntry, validSecret, vaultState, vaultStateFor, wrapSecret, createPasskey, forgetEverything, forgetRoom, getRoom, importVaultRows,
+  lockVaultSession, revealSecret, type RoomEntry, type RoomSecret,
+} from '../src/lib/roomVault';
+import {
+  PUSH_ROOMS_CACHE, forgetPushSubscriptionForRoom, loadPushRevocationInfo, pushTagFor, rememberPushRoom, revokeAllPushSubscriptions,
+  storePushRevocationInfo,
+} from '../src/lib/pushClient';
+import { loadNotifyPref, saveNotifyPref } from '../src/lib/chatAttention';
+import { beginWipeEpoch, endWipeEpoch } from '../src/lib/appWipe';
+
+const KEY = 'A'.repeat(43);
+const prf = () => crypto.getRandomValues(new Uint8Array(32));
+
+async function hkdfWith(prfOutput: Uint8Array, info: string): Promise<CryptoKey> {
+  const base = await crypto.subtle.importKey('raw', prfOutput as BufferSource, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode(info) },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'],
+  );
+}
+
+function entry(overrides: Partial<RoomEntry> = {}): RoomEntry {
+  return { ...buildEntry({ kind: 'chat', roomId: 'team-room', mode: 'live', label: 'Team' }, 1000)!, ...overrides };
+}
+
+test('a wrapped secret opens with the same PRF output and only for its own entry', async () => {
+  const output = prf();
+  const key = await deriveVaultKey(output);
+  assert.equal(key.extractable, false);
+  const room = entry();
+  const secret: RoomSecret = { type: 'password', value: 'Correct-Horse-42-Battery-Staple' };
+  const wrapped = await wrapSecret(key, room.id, secret);
+  assert.equal(wrapped.iv.length, 12);
+  assert.equal(wrapped.ciphertext.length % 128, 16);
+  assert.ok(!new TextDecoder().decode(wrapped.ciphertext).includes(secret.value));
+  assert.deepEqual(await unwrapSecret(await deriveVaultKey(new Uint8Array(output)), { ...room, secret: wrapped }), secret);
+  assert.equal(await unwrapSecret(key, { ...room, id: entryId('whiteboard', 'team-room'), secret: wrapped }), null);
+  assert.equal(await unwrapSecret(await deriveVaultKey(prf()), { ...room, secret: wrapped }), null);
+  const tampered = new Uint8Array(wrapped.ciphertext);
+  tampered[0] ^= 1;
+  assert.equal(await unwrapSecret(key, { ...room, secret: { iv: wrapped.iv, ciphertext: tampered } }), null);
+});
+
+test('short and long passwords give ciphertexts of the same size', async () => {
+  const key = await deriveVaultKey(prf());
+  const a = await wrapSecret(key, 'chat:x', { type: 'password', value: 'a'.repeat(16) });
+  const b = await wrapSecret(key, 'chat:x', { type: 'password', value: 'b'.repeat(80) });
+  assert.equal(a.ciphertext.length, b.ciphertext.length);
+});
+
+test('the wrapping key is HKDF-SHA256 under the vault label and no other', async () => {
+  const output = prf();
+  const room = entry({ mode: 'ttl-60', roomId: 'abc', id: 'chat:abc' });
+  const secret: RoomSecret = { type: 'password', value: KEY };
+  const wrapped = await wrapSecret(await deriveVaultKey(output), room.id, secret);
+  assert.deepEqual(await unwrapSecret(await hkdfWith(output, VAULT_LABEL), { ...room, secret: wrapped }), secret);
+  for (const other of ['encrypt.click/room-vault/v2', 'encrypt.click/chat/local', '']) {
+    assert.equal(await unwrapSecret(await hkdfWith(output, other), { ...room, secret: wrapped }), null, other);
+  }
+});
+
+test('the PRF output must be exactly 32 bytes', async () => {
+  await assert.rejects(deriveVaultKey(new Uint8Array(16)));
+  await assert.rejects(deriveVaultKey(new Uint8Array(64)));
+});
+
+test('only a non-empty trimmed password can be a vault secret', () => {
+  assert.ok(validSecret({ type: 'password', value: 'x'.repeat(20) }));
+  assert.ok(!validSecret({ type: 'key', value: KEY }));
+  assert.ok(!validSecret({ type: 'password', value: '' }));
+  assert.ok(!validSecret({ type: 'password', value: ' padded ' }));
+  assert.ok(!validSecret({ type: 'token', value: 'x' }));
+});
+
+test('a wrapped blob that does not hold a password is not handed out', async () => {
+  const key = await deriveVaultKey(prf());
+  const room = entry();
+  const wrapped = await wrapSecret(key, room.id, { type: 'key', value: KEY } as unknown as RoomSecret);
+  assert.equal(await unwrapSecret(key, { ...room, secret: wrapped }), null);
+});
+
+test('entries are validated when read back', async () => {
+  const good = entry();
+  assert.deepEqual(validEntry(good), good);
+  const sealed = await sealEntry(good, { type: 'password', value: 'y'.repeat(20) }, await deriveVaultKey(prf()));
+  assert.deepEqual(validEntry(sealed), sealed);
+  assert.deepEqual(validEntry({ ...good, pinned: true }), { ...good, pinned: true });
+  assert.deepEqual(validEntry({ ...good, pinned: false }), good);
+  assert.equal(validEntry({ ...good, pinned: 'yes' }), null);
+  assert.equal(validEntry(null), null);
+  assert.equal(validEntry({ ...good, kind: 'files' }), null);
+  assert.equal(validEntry({ ...good, id: 'whiteboard:team-room' }), null);
+  assert.equal(validEntry({ ...good, roomId: '../x', id: 'chat:../x' }), null);
+  assert.equal(validEntry({ ...good, mode: 'ttl-7' }), null);
+  assert.equal(validEntry({ ...good, kind: 'whiteboard', id: 'whiteboard:team-room', mode: 'ttl-60' }), null);
+  assert.equal(validEntry({ ...good, label: 'x'.repeat(65) }), null);
+  assert.equal(validEntry({ ...good, label: 'a\u0000b' }), null);
+  assert.equal(validEntry({ ...good, lastSeen: -1 }), null);
+  assert.equal(validEntry({ ...good, secret: { iv: new Uint8Array(8), ciphertext: new Uint8Array(32) } }), null);
+  assert.equal(validEntry({ ...good, secret: 'plain-password' }), null);
+  assert.equal(validEntry({ ...good, extra: 'dropped' })?.hasOwnProperty('extra'), false);
+});
+
+test('pin metadata is plaintext and preserved across rebuild/seal', async () => {
+  const pinned = entry({ pinned: true, lastSeen: 1000 });
+  const updated = buildEntry({ kind: 'chat', roomId: 'team-room', mode: 'live' }, 5000, pinned);
+  assert.equal(updated?.pinned, true);
+  assert.equal(updated?.lastSeen, 5000);
+  const sealed = await sealEntry(pinned, { type: 'password', value: 'y'.repeat(20) }, await deriveVaultKey(prf()));
+  assert.equal(sealed.pinned, true);
+  assert.ok(sealed.secret);
+  const namesOnly = await sealEntry(pinned, { type: 'password', value: 'y'.repeat(20) }, null);
+  assert.equal(namesOnly.pinned, true);
+  assert.equal(namesOnly.secret, undefined);
+  const newer = entry({ lastSeen: 9000 });
+  assert.ok(compareRooms(pinned, newer) < 0);
+  assert.ok(compareRooms(newer, pinned) > 0);
+  assert.ok(compareRooms(entry({ lastSeen: 2 }), entry({ lastSeen: 1 })) < 0);
+});
+
+test('labels are cleaned and fall back to the room name', () => {
+  assert.equal(cleanLabel('  Team \n  room ', 'x'), 'Team room');
+  assert.equal(cleanLabel('‮', 'fallback'), 'fallback');
+  assert.equal([...cleanLabel('ž'.repeat(100), 'x')].length, 64);
+  const updated = buildEntry({ kind: 'chat', roomId: 'team-room', mode: 'live' }, 5000, entry());
+  assert.equal(updated?.label, 'Team');
+  assert.equal(updated?.createdAt, 1000);
+  assert.equal(updated?.lastSeen, 5000);
+  assert.equal(buildEntry({ kind: 'chat', roomId: 'team room', mode: 'live' }, 1), null);
+});
+
+test('without a vault key only names are stored', async () => {
+  const secret: RoomSecret = { type: 'password', value: 'Never-Stored-In-Clear-123' };
+  const plain = await sealEntry(entry(), secret, null);
+  assert.equal(plain.secret, undefined);
+  const withOld = await sealEntry({ ...entry(), secret: { iv: new Uint8Array(12), ciphertext: new Uint8Array(32) } }, secret, null);
+  assert.equal(withOld.secret, undefined);
+  assert.ok(!JSON.stringify(plain).includes(secret.value));
+});
+
+test('the vault falls back to names only without WebAuthn or PRF', async () => {
+  const ref = { credentialId: new Uint8Array(32), salt: new Uint8Array(32), createdAt: 1 };
+  assert.equal(vaultStateFor({ webauthn: false, namesOnly: false, ref, unlocked: false }), 'names');
+  assert.equal(vaultStateFor({ webauthn: true, namesOnly: true, ref: null, unlocked: false }), 'names');
+  assert.equal(vaultStateFor({ webauthn: true, namesOnly: false, ref: null, unlocked: false }), 'new');
+  assert.equal(vaultStateFor({ webauthn: true, namesOnly: false, ref, unlocked: false }), 'locked');
+  assert.equal(vaultStateFor({ webauthn: true, namesOnly: false, ref, unlocked: true }), 'unlocked');
+  assert.equal(await vaultState(), 'names');
+});
+
+test('opening hands secrets over outside the address bar', () => {
+  assert.deepEqual(openTarget('chat', 'team-room', { type: 'password', value: 'pw' }), { href: '/chat/team-room', handoff: ['chat-password', 'pw'] });
+  assert.deepEqual(openTarget('chat', 'abc', { type: 'password', value: 'pw' }), { href: '/chat/abc', handoff: ['chat-password', 'pw'] });
+  assert.deepEqual(openTarget('whiteboard', 'b1', { type: 'password', value: 'pw' }), { href: '/whiteboard/b1', handoff: ['whiteboard-password', 'pw'] });
+  assert.deepEqual(openTarget('whiteboard', 'b1', null), { href: '/whiteboard/b1', handoff: null });
+});
+
+test('relative visit times pick the largest whole unit', () => {
+  assert.deepEqual(relativeTime(0, 30_000), { value: 0, unit: 'second' });
+  assert.deepEqual(relativeTime(0, 5 * 60_000), { value: -5, unit: 'minute' });
+  assert.deepEqual(relativeTime(0, 3 * 86_400_000), { value: -3, unit: 'day' });
+  assert.deepEqual(relativeTime(10, 0), { value: 0, unit: 'second' });
+});
+
+const installed: string[] = [];
+function install(name: string, value: unknown) {
+  installed.push(name);
+  Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+}
+function uninstall() {
+  lockVaultSession();
+  for (const name of installed.splice(0)) Reflect.deleteProperty(globalThis, name);
+}
+
+function installVaultIdb() {
+  const stores = new Map([['rooms', new Map<string, unknown>()], ['meta', new Map<string, unknown>()]]);
+  const open = () => {
+    const request = {} as { result: unknown; onsuccess?: () => void };
+    queueMicrotask(() => {
+      request.result = {
+        close() {},
+        transaction(name: string) {
+          const data = stores.get(name)!;
+          let pending = 0;
+          const run = (result: () => unknown) => {
+            const op = {} as { result: unknown; onsuccess?: () => void };
+            pending++;
+            queueMicrotask(() => {
+              op.result = result();
+              op.onsuccess?.();
+              if (--pending === 0) queueMicrotask(() => tx.oncomplete?.());
+            });
+            return op;
+          };
+          const store = {
+            get: (key: string) => run(() => structuredClone(data.get(key))),
+            getAll: () => run(() => structuredClone([...data.values()])),
+            put: (value: { id?: string }, key?: string) => run(() => void data.set(key ?? value.id!, structuredClone(value))),
+            delete: (key: string) => run(() => void data.delete(key)),
+          };
+          const tx = { oncomplete: null as null | (() => void), objectStore: () => store };
+          return tx;
+        },
+      };
+      request.onsuccess?.();
+    });
+    return request;
+  };
+  install('indexedDB', {
+    open,
+    databases: async () => [{ name: 'encrypt.click:room-vault' }],
+    deleteDatabase: () => {
+      const request = {} as { onsuccess?: () => void };
+      queueMicrotask(() => request.onsuccess?.());
+      return request;
+    },
+  });
+}
+
+function memoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+}
+
+function installPush() {
+  const state = { subscribed: true, unsubscribes: 0 };
+  const cached = new Map<string, string>();
+  const cache = {
+    put: async (url: string, response: Response) => void cached.set(url, await response.text()),
+    keys: async () => [...cached.keys()],
+    match: async (url: string) => (cached.has(url) ? new Response(cached.get(url)) : undefined),
+    delete: async (url: string) => cached.delete(url),
+  };
+  install('caches', {
+    open: async () => cache,
+    delete: async (name: string) => { if (name === PUSH_ROOMS_CACHE) cached.clear(); return true; },
+  });
+  const subscription = { unsubscribe: async () => { state.unsubscribes++; state.subscribed = false; return true; } };
+  install('navigator', {
+    serviceWorker: {
+      getRegistrations: async () => [{ pushManager: { getSubscription: async () => (state.subscribed ? subscription : null) } }],
+    },
+  });
+  const storage = memoryStorage();
+  install('localStorage', storage);
+  const enable = async (roomId: string) => {
+    const tag = pushTagFor(roomId, storage);
+    saveNotifyPref(storage, roomId, true);
+    storePushRevocationInfo(roomId, { endpoint: 'https://fcm.googleapis.com/x', tag }, storage);
+    await rememberPushRoom(tag, { roomId, label: roomId, kind: 'chat' });
+    return tag;
+  };
+  return { state, cached, storage, enable };
+}
+
+test('importing a backup never replaces a stored secret but fills a missing one', async () => {
+  try {
+    installVaultIdb();
+    install('location', { hostname: 'localhost' });
+    install('navigator', {
+      credentials: {
+        create: async () => ({
+          rawId: new ArrayBuffer(32),
+          getClientExtensionResults: () => ({ prf: { enabled: true, results: { first: new ArrayBuffer(32) } } }),
+        }),
+      },
+    });
+    assert.equal(await createPasskey('test'), 'ok');
+    const row = { kind: 'chat' as const, roomId: 'team-room', mode: 'live', label: 'Team', secret: 'original-password' };
+    assert.equal(await importVaultRows([row, { ...row, roomId: 'named', secret: null as unknown as string }]), 2);
+    const before = (await getRoom('chat', 'team-room'))!.secret!;
+
+    assert.equal(await importVaultRows([{ ...row, label: 'Renamed', secret: 'attacker-password' }]), 1);
+    const after = (await getRoom('chat', 'team-room'))!;
+    assert.deepEqual(after.secret, before);
+    assert.equal(after.label, 'Renamed');
+    assert.equal((await revealSecret(after))?.value, 'original-password');
+
+    await importVaultRows([{ ...row, secret: null as unknown as string }]);
+    assert.deepEqual((await getRoom('chat', 'team-room'))!.secret, before);
+    await importVaultRows([{ ...row, roomId: 'named', secret: 'added-password' }]);
+    assert.equal((await revealSecret((await getRoom('chat', 'named'))!))?.value, 'added-password');
+  } finally {
+    uninstall();
+  }
+});
+
+test('forgetting a room drops its push traces and keeps the subscription other rooms use', async () => {
+  try {
+    const push = installPush();
+    await push.enable('alpha');
+    const beta = await push.enable('beta');
+    const first = await forgetPushSubscriptionForRoom('alpha', push.storage);
+    assert.equal(first.info?.endpoint, 'https://fcm.googleapis.com/x');
+    assert.equal(first.unsubscribed, false);
+    assert.equal(push.state.unsubscribes, 0);
+    assert.deepEqual([...push.cached.keys()], [`/push-room/${beta}`]);
+    assert.equal(loadNotifyPref(push.storage, 'alpha'), false);
+    assert.equal(loadPushRevocationInfo('alpha', push.storage), null);
+    assert.equal(push.storage.getItem('encrypt.click:chat-push-tag:alpha'), null);
+
+    await push.enable('gamma');
+    push.cached.clear();
+    assert.equal((await forgetPushSubscriptionForRoom('gamma', push.storage)).unsubscribed, false);
+    assert.equal((await forgetPushSubscriptionForRoom('beta', push.storage)).unsubscribed, true);
+    assert.equal(push.state.unsubscribes, 1);
+  } finally {
+    uninstall();
+  }
+});
+
+test('removing a saved room or the whole vault revokes the push subscription', async () => {
+  try {
+    installVaultIdb();
+    const push = installPush();
+    await push.enable('alpha');
+    await forgetRoom(entry({ roomId: 'alpha', id: 'chat:alpha' }));
+    assert.equal(push.cached.size, 0);
+    assert.equal(push.state.unsubscribes, 1);
+
+    push.state.subscribed = true;
+    await push.enable('beta');
+    assert.equal((await forgetEverything()).ok, true);
+    assert.equal(push.cached.size, 0);
+    assert.equal(push.state.unsubscribes, 2);
+  } finally {
+    uninstall();
+  }
+});
+
+test('revoking push subscriptions reports failure instead of hanging', async () => {
+  try {
+    install('navigator', { serviceWorker: { getRegistrations: () => new Promise(() => {}) } });
+    assert.equal(await revokeAllPushSubscriptions(10), false);
+    install('navigator', { serviceWorker: { getRegistrations: async () => [{ pushManager: { getSubscription: async () => ({ unsubscribe: async () => false }) } }] } });
+    assert.equal(await revokeAllPushSubscriptions(), false);
+    install('navigator', {});
+    assert.equal(await revokeAllPushSubscriptions(), true);
+  } finally {
+    uninstall();
+  }
+});
+
+test('push room data is not written back during a wipe', async () => {
+  try {
+    const push = installPush();
+    beginWipeEpoch();
+    await rememberPushRoom('A'.repeat(22), { roomId: 'alpha', label: 'alpha', kind: 'chat' });
+    storePushRevocationInfo('alpha', { endpoint: 'https://fcm.googleapis.com/x', tag: 'A'.repeat(22) }, push.storage);
+    assert.equal(push.cached.size, 0);
+    assert.equal(push.storage.length, 0);
+  } finally {
+    endWipeEpoch();
+    uninstall();
+  }
+});

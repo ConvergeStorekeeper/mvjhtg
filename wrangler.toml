@@ -1,0 +1,52 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+# A fresh install that the Deploy to Cloudflare button can provision. encrypt.click itself deploys with
+# wrangler.production.json on top: its domains, worker name, EU bucket and its full migration history.
+name = "encrypt"
+main = "src/worker.ts"
+compatibility_date = "2026-10-07"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+preview_urls = false
+
+logpush = false
+
+# No request logs or traces: URLs can carry encrypted payloads and the service promises not to keep logs.
+[observability]
+enabled = false
+redact_query_string = true
+
+[assets]
+run_worker_first = [
+  "/", "/share", "/share/", "/u", "/u/", "/chat", "/chat/", "/whiteboard", "/whiteboard/",
+  "/security", "/security/", "/tools/*",
+  "/install", "/install/", "/keys", "/keys/", "/licenses", "/licenses/", "/app", "/app/",
+  "/_lang/*",
+  "/cs", "/cs/*", "/de", "/de/*", "/es", "/es/*", "/fr", "/fr/*", "/sk", "/sk/*", "/pl", "/pl/*",
+]
+
+[triggers]
+crons = ["17 * * * *"]
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "encrypt-uploads"
+
+[[durable_objects.bindings]]
+name = "SECURITY_BUDGET"
+class_name = "SecurityBudget"
+
+[[durable_objects.bindings]]
+name = "CHAT"
+class_name = "ChatServer"
+
+[[durable_objects.bindings]]
+name = "WHITEBOARD"
+class_name = "WhiteboardServer"
+
+[[migrations]]
+tag = "security-v1"
+new_sqlite_classes = ["SecurityBudget"]
+
+[[migrations]]
+tag = "realtime-v1"
+new_sqlite_classes = ["ChatServer", "WhiteboardServer"]

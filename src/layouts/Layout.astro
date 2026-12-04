@@ -1,0 +1,367 @@
+---
+import FlowBackground from '../components/FlowBackground.astro';
+import '../styles/global.css'
+
+import { getTranslations, t, languages, locales, getLocalePath, type Locale } from '../lib/i18n';
+import { languageChoiceHref } from '../lib/locale';
+import { getNavCategories, chatIcon, sendIcon, decryptIcon, whiteboardIcon } from '../lib/tools';
+import Icon from '../components/Icon.astro';
+import { DEPLOY_URL, REPO_SLUG, REPO_URL } from '../lib/repo';
+import { getGithubStars } from '../lib/githubStars';
+import { PRODUCT_NAME, isWhitelabeled, siteContact, siteHello, siteName, siteOrigin } from '../lib/siteBrand';
+
+type Props = {
+  title?: string;
+  description?: string;
+  ogImage?: string;
+  canonical?: string;
+  mainClass?: string;
+  background?: boolean | 'classic';
+  robots?: string;
+  jsonLdExtra?: Record<string, unknown>[];
+};
+
+const isHome = /^\/(?:(?:cs|de|es|fr|sk|pl)\/?)?$/.test(Astro.url.pathname);
+const isInstall = /^\/(?:(?:cs|de|es|fr|sk|pl)\/)?install\/?$/.test(Astro.url.pathname);
+const locale = (Astro.currentLocale ?? 'en') as Locale;
+const dict = getTranslations(locale);
+const site = siteOrigin();
+const brand = siteName();
+
+const {
+  title = t(dict, 'meta.defaultTitle'),
+  description = t(dict, 'meta.defaultDescription'),
+  ogImage = new URL('/og.png?v=11', site).href,
+  canonical,
+  mainClass = '',
+  background = true,
+  robots = 'index, follow',
+  jsonLdExtra = [],
+} = Astro.props;
+
+const path = Astro.url.pathname;
+const cleanPath = getLocalePath(path, 'en');
+const canonicalUrl = canonical || new URL(cleanPath, site).href;
+const markdownHref = cleanPath === '/' ? '/index.md' : `${cleanPath.replace(/\/$/, '')}.md`;
+const indexable = !robots.toLowerCase().includes('noindex');
+const homeHref = '/';
+const navCategories = getNavCategories(t, dict);
+const enableIntegrityCheck = import.meta.env.PROD;
+const integrityRepository = REPO_SLUG;
+const repoUrl = REPO_URL;
+const githubStars = await getGithubStars(integrityRepository);
+const brandUrl = (() => {
+	try {
+		const u = new URL(canonicalUrl);
+		if (u.hostname.toLowerCase() !== 'encrypt.click') return u.href;
+		return `https://Encrypt.click${u.pathname}${u.search}${u.hash}`;
+	} catch {
+		return canonicalUrl;
+	}
+})();
+const baseOrigin = site.replace(/\/$/, '');
+const sameAsLinks = isWhitelabeled() ? undefined : [repoUrl];
+const siteJsonLd = {
+	'@context': 'https://schema.org',
+	'@graph': [
+		{
+			'@type': 'WebSite',
+			'@id': `${baseOrigin}/#website`,
+			name: brand,
+			...(brand === PRODUCT_NAME ? { alternateName: ['encrypt.click', 'Encrypt'] } : {}),
+			url: `${baseOrigin}/`,
+			description,
+			inLanguage: locale,
+		},
+		{
+			'@type': 'Organization',
+			'@id': `${baseOrigin}/#organization`,
+			name: brand,
+			url: `${baseOrigin}/`,
+			...(sameAsLinks ? { sameAs: sameAsLinks } : {}),
+			contactPoint: [
+				{
+					'@type': 'ContactPoint',
+					email: siteHello(),
+					contactType: 'customer support',
+				},
+				{
+					'@type': 'ContactPoint',
+					email: siteContact(),
+					contactType: 'security',
+				},
+			],
+		},
+		{
+			'@type': 'WebApplication',
+			'@id': `${baseOrigin}/#webapp`,
+			name: brand,
+			url: `${baseOrigin}/`,
+			applicationCategory: 'SecurityApplication',
+			operatingSystem: 'Any',
+			browserRequirements: 'Requires JavaScript. Requires Web Crypto API.',
+			isAccessibleForFree: true,
+			keywords: [
+				'end-to-end encryption',
+				'encrypted file sharing',
+				'encrypted chat',
+				'encrypted whiteboard',
+				'browser cryptography',
+				'zero-knowledge',
+			],
+			...(sameAsLinks ? { sameAs: sameAsLinks } : {}),
+			softwareHelp: {
+				'@type': 'CreativeWork',
+				url: `${baseOrigin}/security`,
+			},
+			offers: {
+				'@type': 'Offer',
+				price: '0',
+				priceCurrency: 'USD',
+			},
+			author: {
+				'@type': 'Person',
+				name: 'Daniel Šebesta',
+				url: 'https://sebesta.dev',
+			},
+		},
+		...jsonLdExtra,
+	],
+};
+
+const languageOptions = locales.map(l => ({
+  code: l,
+  name: languages[l].name,
+  href: cleanPath,
+  choose: languageChoiceHref(l, cleanPath),
+  active: l === locale
+}));
+
+const languageLabel = `${t(dict, 'nav.language')}: ${languages[locale].name}`;
+
+const primaryLinks = [
+  { href: '/share', label: t(dict, 'nav.send'), icon: sendIcon },
+  { href: '/u', label: t(dict, 'nav.decrypt'), icon: decryptIcon },
+  { href: '/chat', label: t(dict, 'nav.chat'), icon: chatIcon },
+  { href: '/whiteboard', label: t(dict, 'nav.whiteboard'), icon: whiteboardIcon },
+];
+
+const isCurrent = (href: string) => path === href || path === `${href}/`;
+---
+
+<!doctype html>
+<html lang={locale} class="notranslate">
+	<head>
+		<meta charset="UTF-8" />
+		<style>.theme-instant,.theme-instant *,.theme-instant *::before,.theme-instant *::after{transition:none!important;animation:none!important}</style>
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<meta name="google" content="notranslate" />
+		<meta name="format-detection" content="telephone=no" />
+		<title>{title}</title>
+		<meta name="description" content={description} />
+		<meta name="application-name" content={brand} />
+		<link rel="canonical" href={canonicalUrl} />
+		<meta property="og:type" content="website" />
+		<meta property="og:url" content={brandUrl} />
+		<meta property="og:title" content={title} />
+		<meta property="og:description" content={description} />
+		<meta property="og:image" content={ogImage} />
+		<meta property="og:image:width" content="1200" />
+		<meta property="og:image:height" content="630" />
+		<meta property="og:locale" content={locale} />
+		<meta property="og:site_name" content={brand} />
+		<meta name="twitter:card" content="summary_large_image" />
+		<meta name="twitter:title" content={title} />
+		<meta name="twitter:description" content={description} />
+		<meta name="twitter:image" content={ogImage} />
+		<meta name="theme-color" content="#f9faef" media="(prefers-color-scheme: light)" />
+		<meta name="theme-color" content="#11140e" media="(prefers-color-scheme: dark)" />
+		<meta name="color-scheme" content="light dark" />
+		<meta name="robots" content={robots} />
+		<meta name="is-agentic-site-type" content="app" />
+		<link rel="icon" type="image/png" href="/favicon-96x96.png?v=2" sizes="96x96" />
+		<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" sizes="any" />
+		<link rel="shortcut icon" href="/favicon.ico?v=2" />
+		<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=2" />
+		<meta name="apple-mobile-web-app-title" content={brand} />
+		<link rel="manifest" href="/site.webmanifest" />
+		<link rel="describedby" href="/llms.txt" />
+		{indexable && <link rel="alternate" type="text/markdown" href={markdownHref} />}
+		<script type="application/ld+json" set:html={JSON.stringify(siteJsonLd)} />
+		<link rel="preload" href="/fonts/allo-latin.woff2" as="font" type="font/woff2" crossorigin />
+		{enableIntegrityCheck && <script is:inline src="/integrity-check.js" defer></script>}
+		<script is:inline>
+			(function () {
+				var root = document.documentElement;
+				root.classList.add('theme-instant', 'js');
+				try {
+					var t = localStorage.getItem('theme');
+					var d = t === 'dark' || (!t && matchMedia('(prefers-color-scheme:dark)').matches);
+					if (d) root.classList.add('dark');
+					root.style.colorScheme = d ? 'only dark' : 'only light';
+				} catch (e) {}
+				requestAnimationFrame(function () {
+					requestAnimationFrame(function () {
+						root.classList.remove('theme-instant');
+					});
+				});
+			})();
+		</script>
+	</head>
+	<body>
+		{background && <FlowBackground classic={background === 'classic'} />}
+		<a href="#main" class="skip-link">{t(dict, 'nav.skip')}</a>
+		<header class="site-header">
+			<div
+				id="integrity-alert"
+				class="integrity-alert hidden"
+				data-repo={integrityRepository}
+				data-asset-title={t(dict, 'integrity.assetTitle')}
+				data-asset-message={t(dict, 'integrity.assetMessage')}
+				data-deployed-label={t(dict, 'integrity.deployedLabel')}
+				data-repo-label={t(dict, 'integrity.repoLabel')}
+				role="alert"
+			>
+				<div class="mx-auto flex max-w-6xl items-start gap-3 px-4 py-3">
+					<div class="integrity-alert__icon" aria-hidden="true">
+						<Icon name="triangle-exclamation-point" size={20} />
+					</div>
+					<div class="min-w-0 flex-1">
+						<p class="integrity-alert__title" data-integrity-title></p>
+						<p class="integrity-alert__message" data-integrity-message></p>
+						<div class="integrity-alert__links" data-integrity-links></div>
+					</div>
+					<button class="btn-ghost btn-sm btn-icon" type="button" aria-label={t(dict, 'integrity.dismissLabel')} title={t(dict, 'integrity.dismissLabel')} data-integrity-dismiss>
+						<Icon name="x" />
+					</button>
+				</div>
+			</div>
+
+			<nav id="site-nav" class="nav" aria-label={t(dict, 'nav.menu')}>
+				<a href={homeHref} class="nav__brand">
+					<span class="nav__mark" aria-hidden="true"></span>
+					<span class="nav__brand-name">{PRODUCT_NAME}</span>
+				</a>
+
+				<div id="nav-links" class="nav__links">
+					{primaryLinks.map((link) => (
+						<a href={link.href} class="nav__link" aria-current={isCurrent(link.href) ? 'page' : undefined}>
+							<Icon name={link.icon} class="nav__icon" />
+							{link.label}
+						</a>
+					))}
+					{navCategories.map((cat, i) => (
+						<div class="nav__group">
+							<button type="button" class="nav__link" aria-expanded="false" aria-controls={`nav-menu-${i}`} data-menu-toggle>
+								<Icon name={cat.icon} class="nav__icon" />
+								{cat.name}
+								<Icon name="chevron-down" class="nav__chevron" />
+							</button>
+							<div id={`nav-menu-${i}`} class="menu">
+								{cat.tools.map((tool) => (
+									<a href={tool.href} class="menu__item" aria-current={isCurrent(tool.href) ? 'page' : undefined}>
+										<Icon name={tool.icon} class="nav__icon" />
+										{tool.label}
+									</a>
+								))}
+							</div>
+						</div>
+					))}
+				</div>
+
+				<div class="nav__actions">
+					<a href={repoUrl} target="_blank" rel="noopener noreferrer" class="btn-ghost btn-icon nav__github" aria-label={t(dict, 'nav.github')} title={t(dict, 'nav.github')}>
+						<Icon name="github" size={20} />
+					</a>
+					<button id="theme-toggle" type="button" class="btn-ghost btn-icon" aria-label={t(dict, 'nav.themeToDark')} title={t(dict, 'nav.themeToDark')} data-label-dark={t(dict, 'nav.themeToDark')} data-label-light={t(dict, 'nav.themeToLight')}>
+						<Icon name="moon" size={20} class="dark:hidden" />
+						<Icon name="sun" size={20} class="hidden dark:block" />
+					</button>
+					<div class="nav__group">
+						<button type="button" class="nav__link nav__lang" aria-label={languageLabel} title={languageLabel} aria-expanded="false" aria-controls="nav-menu-lang" data-menu-toggle>
+							<Icon name="languages" size={20} />
+							<Icon name="chevron-down" class="nav__chevron" />
+						</button>
+						<div id="nav-menu-lang" class="menu menu--end">
+							{languageOptions.map((lang) => (
+								<a href={lang.choose} rel="nofollow" class="menu__item" aria-current={lang.active ? 'true' : undefined} lang={lang.code}>
+									<span class="menu__code">{lang.code}</span>
+									{lang.name}
+								</a>
+							))}
+						</div>
+					</div>
+					<button id="nav-toggle" type="button" class="btn-ghost btn-icon nav__burger" aria-label={t(dict, 'nav.menu')} title={t(dict, 'nav.menu')} aria-expanded="false" aria-controls="nav-links">
+						<Icon name="menu" size={20} class="nav__burger-open" />
+						<Icon name="x" size={20} class="nav__burger-close" />
+					</button>
+				</div>
+			</nav>
+			<div
+				id="pwa-notice"
+				class="pwa-notice hidden"
+				role="status"
+				data-desktop={t(dict, 'pwa.notice.desktop')}
+				data-install-ios={t(dict, 'pwa.notice.installIos')}
+				data-install-android={t(dict, 'pwa.notice.installAndroid')}
+			>
+				<img class="app-shot app-shot--xs pwa-notice__shot" src="/screens/ios-chats-dark.webp?v=1" alt="" width="52" height="113" decoding="async" />
+				<div class="pwa-notice__body min-w-0 flex-1">
+					<p data-pwa-notice-text></p>
+					<a class="pwa-notice__cta" href="/install">{t(dict, 'pwa.notice.cta')}</a>
+				</div>
+				<button type="button" class="btn btn-sm hidden" data-pwa-install>{t(dict, 'pwa.promo.install')}</button>
+				<button type="button" class="btn-ghost btn-sm" data-pwa-notice-dismiss>{t(dict, 'pwa.notice.dismiss')}</button>
+			</div>
+		</header>
+
+		<main id="main" class={`flex-1 ${mainClass}`} tabindex="-1">
+			<slot />
+		</main>
+
+		<footer class="site-footer">
+			{!isHome && !isInstall && <div id="pwa-promo" class="pwa-promo hidden">
+				<div class="pwa-promo__inner">
+					<div class="pwa-promo__shots" aria-hidden="true">
+						<img class="app-shot app-shot--sm" src="/screens/ios-chats-dark.webp?v=1" alt="" width="72" height="156" decoding="async" />
+						<img class="app-shot app-shot--sm" src="/screenshot-android-hub-settings.png?v=10" alt="" width="72" height="156" decoding="async" />
+					</div>
+					<div class="pwa-promo__copy min-w-0 flex-1">
+						<p class="pwa-promo__title">{t(dict, 'pwa.promo.title')}</p>
+						<p class="pwa-promo__text">{t(dict, 'pwa.promo.text')}</p>
+						<p class="hidden pwa-promo__hint" data-pwa-hint-ios>{t(dict, 'pwa.promo.ios')}</p>
+						<p class="hidden pwa-promo__hint" data-pwa-hint-menu>{t(dict, 'pwa.promo.menu')}</p>
+						<div class="pwa-promo__actions">
+							<button type="button" class="btn btn-sm hidden" data-pwa-install>{t(dict, 'pwa.promo.install')}</button>
+							<a class="btn-secondary btn-sm" href="/install">{t(dict, 'pwa.promo.how')}</a>
+							<button type="button" class="btn-ghost btn-sm" data-pwa-promo-dismiss>{t(dict, 'pwa.promo.dismiss')}</button>
+						</div>
+					</div>
+				</div>
+			</div>}
+			<div class="site-footer__inner">
+				<nav class="site-footer__nav" aria-label={t(dict, 'nav.footer')}>
+					<a href="/u">{t(dict, 'home.footer.decrypt')}</a>
+					<a href="/keys">{t(dict, 'home.footer.keys')}</a>
+					<a href="/install">{t(dict, 'home.footer.install')}</a>
+					<a href="/security">{t(dict, 'home.footer.security')}</a>
+					<a href="mailto:hello@encrypt.click">{t(dict, 'home.footer.contact')}</a>
+					<a href={repoUrl} target="_blank" rel="noopener noreferrer">
+						<Icon name="github" /><span class="site-footer__label">GitHub</span>
+						{githubStars !== null && <span class="site-footer__stars"><Icon name="star" />{githubStars.toLocaleString('en')}</span>}
+						<Icon name="arrow-up-right" />
+					</a>
+					<a href={DEPLOY_URL} target="_blank" rel="noopener noreferrer">
+						<img class="site-footer__deploy--light" src="/deploy-to-cloudflare-light.svg" width="147" height="31" alt={t(dict, 'home.trust.deploy')} loading="lazy" decoding="async" />
+						<img class="site-footer__deploy--dark" src="/deploy-to-cloudflare.svg" width="147" height="31" alt={t(dict, 'home.trust.deploy')} loading="lazy" decoding="async" />
+					</a>
+				</nav>
+				<p class="site-footer__legal">
+					{t(dict, 'home.footer.builtBy')} <a href="https://sebesta.dev" target="_blank" rel="noopener noreferrer">Daniel Šebesta</a>
+				</p>
+			</div>
+		</footer>
+		<script is:inline src="/ui.js?v=ui-v11" defer></script>
+		<script is:inline src="/pwa.js?v=pwa-v4" defer></script>
+	</body>
+</html>
