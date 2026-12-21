@@ -17,7 +17,7 @@ ARG COMMIT_SHA=unknown
 ARG SOURCE_DATE_EPOCH
 RUN BUILD_COMMIT_SHA="$COMMIT_SHA" SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" pnpm run build:node
 
-FROM caddy:2@sha256:36c24ad91a7ff7bc4c87fe22bfa8df3c4b18da0773d73fc12ee2c52b98c0bb7e AS caddy
+FROM caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7 AS caddy
 
 FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370
 RUN apt-get update \
